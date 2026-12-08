@@ -77,6 +77,40 @@ let nextBar = 0;
 const button = document.getElementById("sound");
 const rhythmButtons = [...document.querySelectorAll("#rhythm button[data-rhythm]")];
 
+const AUTO_LAYERS = ["pulse", "torn", "drops"];
+const LAYER_INTERVAL_MS = 9000;
+let autoRhythmTimer = null;
+let autoRhythmStep = 0;
+let userOverrodeRhythm = false;
+
+function scheduleAutoRhythm() {
+  if (userOverrodeRhythm || autoRhythmTimer || !enabled || !running()) return;
+  autoRhythmTimer = setTimeout(advanceAutoRhythm, LAYER_INTERVAL_MS);
+}
+
+function advanceAutoRhythm() {
+  autoRhythmTimer = null;
+  if (userOverrodeRhythm || !enabled || !running()) return;
+  while (autoRhythmStep < AUTO_LAYERS.length) {
+    const layer = AUTO_LAYERS[autoRhythmStep++];
+    if (!active.has(layer)) {
+      active.add(layer);
+      paintRhythm();
+      break;
+    }
+  }
+  if (autoRhythmStep < AUTO_LAYERS.length) {
+    autoRhythmTimer = setTimeout(advanceAutoRhythm, LAYER_INTERVAL_MS);
+  }
+}
+
+function cancelAutoRhythm() {
+  if (autoRhythmTimer) {
+    clearTimeout(autoRhythmTimer);
+    autoRhythmTimer = null;
+  }
+}
+
 // Подписи кнопок приходят из UI (ru/en). Пока нет applyLang — русские по умолчанию.
 let uiLabels = {
   soundOn: "звук вкл",
@@ -309,6 +343,7 @@ export function primeSound() {
   armed = true;
   setBed(true);
   paintButton();
+  scheduleAutoRhythm();
   return true;
 }
 
@@ -324,6 +359,7 @@ export function unlockSound() {
     armed = true;
     setBed(true);
     paintButton();
+    scheduleAutoRhythm();
     return true;
   }).catch(() => false);
 }
@@ -496,10 +532,12 @@ if (button) {
       enabled = false;
       nextBar = 0;
       setBed(false);
+      cancelAutoRhythm();
     } else {
       enabled = true;
       primeSound();
       await unlockSound();
+      scheduleAutoRhythm();
     }
     remember(enabled);
     paintButton();
@@ -509,6 +547,8 @@ if (button) {
 paintRhythm();
 for (const el of rhythmButtons) {
   el.addEventListener("click", async () => {
+    userOverrodeRhythm = true;
+    cancelAutoRhythm();
     const name = el.dataset.rhythm;
     if (active.has(name)) active.delete(name);
     else active.add(name);

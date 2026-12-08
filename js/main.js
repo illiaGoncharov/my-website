@@ -5,7 +5,7 @@ import { ShaderPass } from "three/addons/postprocessing/ShaderPass.js";
 import { DOSSIER, UI, hasLayer, items, pick } from "./content.js?v=37";
 import { background, sample, sampleCube } from "./palette.js?v=4";
 import { tickTabIcon } from "./favicon.js?v=2";
-import { playHover, primeSound, setUiLabels, unlockSound } from "./sound.js?v=41";
+import { playHover, primeSound, setUiLabels, unlockSound } from "./sound.js?v=44";
 
 const view = document.getElementById("view");
 const labelsRoot = document.getElementById("labels");
@@ -467,7 +467,7 @@ function cubeReach(i) {
   const scale = containers[i].group.scale.x || 1;
   const world = 0.23 * Math.sqrt(3) * scale;
   const px = (world * innerHeight) / (2 * Math.tan((42 * Math.PI) / 360) * depth);
-  return px + 12;
+  return px + (isCoarsePointer() ? 18 : 12);
 }
 
 function project(v, width, height) {
@@ -480,6 +480,7 @@ function project(v, width, height) {
 }
 
 function labelUnderPointer() {
+  if (isCoarsePointer()) return -1;
   for (let i = 0; i < labelEls.length; i++) {
     const el = labelEls[i].el;
     if (el.hidden) continue;
@@ -497,6 +498,8 @@ function worldPerPixel() {
   return (2 * Math.tan((42 * Math.PI) / 360) * CAM_Z) / Math.max(innerHeight, 1);
 }
 
+let labelTouch = null;
+
 function onPointerMove(e) {
   if (guide.on) {
     if (lastMoveX !== null) {
@@ -509,6 +512,11 @@ function onPointerMove(e) {
   }
   pointerX = e.clientX;
   pointerY = e.clientY;
+  if (labelTouch) {
+    if (Math.hypot(e.clientX - labelTouch.x, e.clientY - labelTouch.y) > 8) {
+      labelTouch.moved = true;
+    }
+  }
   if (!soundLive) unlockSound().then((ok) => { soundLive = ok; });
   if (!drag || e.pointerId !== drag.id) return;
   const dx = e.clientX - drag.x;
@@ -522,22 +530,61 @@ function onPointerMove(e) {
 
 function onPointerDown(e) {
   if (guide.on) stopGuide();
+  // Элементы интерфейса и ссылки внутри карточек работают нативно
+  if (e.target.closest("#lang, #hint .lead-row, #sound, #rhythm, a, button")) return;
+
   pointerX = e.clientX;
   pointerY = e.clientY;
-  if (e.target.closest("#lang, #hint .lead-row, #sound, #rhythm, a, button, .label")) return;
+
   const hit = cubeUnderPointer();
-  primeSound();
-  unlockSound().then((ok) => {
-    // Тап мимо куба карточку закрывает и не должен заново играть её ноту.
-    if (!ok || hit < 0 || drag?.moved || focus !== hit) return;
-    playHover(items[hit].kind, kindSlot[hit]);
-  });
+  const clickedOnLabel = Boolean(e.target.closest(".label"));
+
+  if (hit >= 0) {
+    // Тап по кубу (даже если он перекрыт плашкой): сразу воспроизводим ноту
+    if (focus !== hit) {
+      focus = hit;
+      typedCount = 0;
+    }
+    labelTouch = null;
+    primeSound();
+    unlockSound().then((ok) => {
+      if (!ok) return;
+      playHover(items[hit].kind, kindSlot[hit]);
+    });
+    requestSpike(0.45);
+  } else if (clickedOnLabel) {
+    // Касание текста карточки мимо кубов — запоминаем, чтобы отличить короткий тап от скролла
+    labelTouch = { x: e.clientX, y: e.clientY, moved: false };
+  } else if (focus >= 0) {
+    // Тап по пустому фону — закрываем карточку
+    focus = -1;
+    typedCount = 0;
+    labelTouch = null;
+    if (isCoarsePointer()) {
+      pointerX = -9999;
+      pointerY = -9999;
+    }
+  }
+
   if (e.button !== 0) return;
-  drag = { id: e.pointerId, x: e.clientX, y: e.clientY, panX, panY, moved: false };
-  pointerDown = true;
+  // Если тап был по карточке, не начинаем панорамирование сцены (позволяем скроллить текст)
+  if (!clickedOnLabel) {
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, panX, panY, moved: false };
+    pointerDown = true;
+  }
 }
 
 function onPointerUp(e) {
+  if (labelTouch && !labelTouch.moved) {
+    // Короткий тап по карточке (не скролл) закрывает её
+    focus = -1;
+    typedCount = 0;
+    if (isCoarsePointer()) {
+      pointerX = -9999;
+      pointerY = -9999;
+    }
+  }
+  labelTouch = null;
   if (e.type !== "pointercancel" && e.button !== 0) return;
   if (drag && e.pointerId === drag.id) drag = null;
   pointerDown = false;
@@ -682,11 +729,18 @@ function frame(now) {
     node.core.material.color.copy(color);
   }
 
-  let nearest = drag?.moved ? -1 : labelUnderPointer();
   const screens = pos.map((p) => project(p, w, h));
-  if (guide.on) nearest = guide.hold ? guideIndex : -1;
-  else if (drag?.moved) nearest = -1;
-  else if (nearest < 0) nearest = focusCubeAtPointer();
+  let nearest;
+  if (guide.on) {
+    nearest = guide.hold ? guideIndex : -1;
+  } else if (drag?.moved) {
+    nearest = -1;
+  } else if (isCoarsePointer()) {
+    nearest = focus;
+  } else {
+    nearest = labelUnderPointer();
+    if (nearest < 0) nearest = focusCubeAtPointer();
+  }
   if (nearest !== focus) {
     focus = nearest;
     typedCount = 0;
